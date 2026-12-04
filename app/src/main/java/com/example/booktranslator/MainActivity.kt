@@ -1,12 +1,15 @@
 package com.example.booktranslator
 
+import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.method.ScrollingMovementMethod
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -21,11 +24,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvDisplay: TextView
     private lateinit var etBookInput: EditText
+    private lateinit var webView: WebView
 
     private var chunks: List<String> = emptyList()
     private var currentIndex: Int = 0
-    private var waitingForCaptcha: Boolean = false
+    private var autoExtractEnabled: Boolean = true
+    private var lastSavedHash: Int = 0
 
+    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -34,12 +40,27 @@ class MainActivity : AppCompatActivity() {
         tvDisplay = findViewById(R.id.tvDisplay)
         tvDisplay.movementMethod = ScrollingMovementMethod()
         etBookInput = findViewById(R.id.etBookInput)
+        webView = findViewById(R.id.webView)
 
         val btnStart: Button = findViewById(R.id.btnStart)
-        val btnContinue: Button = findViewById(R.id.btnContinue)
-        val btnSaveClip: Button = findViewById(R.id.btnSaveClip)
+        val btnGrabNow: Button = findViewById(R.id.btnGrabNow)
+        val btnNext: Button = findViewById(R.id.btnNext)
 
-        logDisplay("APP", "App ready (APP <-> BROWSER)")
+        webView.settings.javaScriptEnabled = true
+        webView.settings.domStorageEnabled = true
+        webView.webChromeClient = WebChromeClient()
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                logDisplay("WEBVIEW", "Page loaded: ${url ?: ""}")
+                if (autoExtractEnabled && currentIndex > 0) {
+                    extractAndSaveFromWebView(isManualTrigger = false)
+                }
+            }
+        }
+
+        logDisplay("APP", "WebView Book Translator ready")
 
         btnStart.setOnClickListener {
             val raw = etBookInput.text.toString().trim()
@@ -47,75 +68,107 @@ class MainActivity : AppCompatActivity() {
                 logDisplay("APP", "මුලින්ම පොතේ text paste කරන්න.")
                 return@setOnClickListener
             }
-            chunks = splitChunks(raw, 750)
+            chunks = splitChunks(raw, 700)
             currentIndex = 0
-            waitingForCaptcha = false
+            lastSavedHash = 0
+            autoExtractEnabled = true
             logDisplay("APP", "Chunks ${chunks.size} ක් සකසන ලදී.")
-            sendNextChunkToBrowser()
+            loadChunkInWebView()
         }
 
-        btnContinue.setOnClickListener {
-            if (waitingForCaptcha) {
-                waitingForCaptcha = false
-                logDisplay("BROWSER", "CAPTCHA solved manually -> ඊළඟ chunk එකට යමින්...")
-            }
-            sendNextChunkToBrowser()
+        btnGrabNow.setOnClickListener {
+            extractAndSaveFromWebView(isManualTrigger = true)
         }
 
-        btnSaveClip.setOnClickListener {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            val clipText = clipboard.primaryClip
-                ?.getItemAt(0)
-                ?.coerceToText(this)
-                ?.toString()
-                ?.trim()
-                .orEmpty()
-
-            if (clipText.isNotEmpty()) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("Translated Sinhala", clipText))
-                val outFile = File(getExternalFilesDir(null), "translated_book.txt")
-                outFile.appendText("=== CHUNK $currentIndex ===\n$clipText\n\n")
-                logDisplay("APP", "Auto-copied & saved Chunk $currentIndex -> ${outFile.name}")
+        btnNext.setOnClickListener {
+            if (currentIndex < chunks.size) {
+                loadChunkInWebView()
             } else {
-                logDisplay("APP", "Clipboard එකේ text එකක් නැහැ.")
+                tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
+                logDisplay("APP", "All chunks completed.")
             }
         }
     }
 
-    private fun sendNextChunkToBrowser() {
+    private fun loadChunkInWebView() {
         if (currentIndex >= chunks.size) {
             tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
-            logDisplay("APP", "Workflow completed.")
+            logDisplay("APP", "All chunks completed.")
             return
         }
 
         val chunk = chunks[currentIndex]
         currentIndex += 1
-        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> Browser"
-
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("Book Chunk", chunk))
+        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> WebView"
 
         val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
-        val uri = Uri.parse("https://www.google.com/search?q=$encodedQuery")
+        val targetUrl = "https://www.google.com/search?q=$encodedQuery"
 
-        waitingForCaptcha = true
-        logDisplay("BROWSER", "Opened Chunk $currentIndex in Browser (CAPTCHA ආවොත් solve කර නැවත App එකට එන්න)")
-
-        startActivity(Intent(Intent.ACTION_VIEW, uri))
+        logDisplay("WEBVIEW", "Loading Chunk $currentIndex / ${chunks.size}")
+        webView.loadUrl(targetUrl)
     }
 
-    override fun onPause() {
-        super.onPause()
-        logDisplay("BROWSER", "Switched away from App -> Browser")
-    }
-
-    override fun onResume() {
-        super.onResume()
-        logDisplay("APP", "Returned to App screen")
-        if (waitingForCaptcha) {
-            tvStatus.text = "Status: PAUSED (CAPTCHA solve කළා නම් 'Continue' ඔබන්න)"
+    private fun extractAndSaveFromWebView(isManualTrigger: Boolean) {
+        if (currentIndex == 0) {
+            if (isManualTrigger) logDisplay("APP", "මුලින්ම Start ඔබන්න.")
+            return
         }
+
+        val js = """
+            (function() {
+                var bodyText = document.body ? document.body.innerText : "";
+                return bodyText;
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(js) { rawResult ->
+            val extracted = unescapeJsString(rawResult ?: "").trim()
+            if (extracted.isEmpty()) {
+                if (isManualTrigger) logDisplay("WEBVIEW", "Page එකෙන් text එකක් හමු නොවීය.")
+                return@evaluateJavascript
+            }
+
+            val lower = extracted.lowercase(Locale.ROOT)
+            if (lower.contains("unusual traffic") || lower.contains("captcha") || lower.contains("verify you are human")) {
+                tvStatus.text = "Status: CAPTCHA detected! WebView එකේ solve කර 'Grab and Save' ඔබන්න"
+                if (isManualTrigger) {
+                    logDisplay("WEBVIEW", "CAPTCHA පෙනේ. එය solve කර නැවත 'Grab and Save' ඔබන්න.")
+                }
+                return@evaluateJavascript
+            }
+
+            val contentHash = extracted.hashCode()
+            if (!isManualTrigger && contentHash == lastSavedHash) {
+                return@evaluateJavascript
+            }
+
+            lastSavedHash = contentHash
+            copyToClipboard("Translated Chunk $currentIndex", extracted)
+
+            val outFile = File(getExternalFilesDir(null), "translated_book.txt")
+            outFile.appendText("=== CHUNK $currentIndex ===\n$extracted\n\n")
+
+            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved & Copied"
+            logDisplay("APP", "Auto-copied & saved Chunk $currentIndex (${extracted.length} chars) -> ${outFile.name}")
+        }
+    }
+
+    private fun copyToClipboard(label: String, text: String) {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    private fun unescapeJsString(jsStr: String): String {
+        if (jsStr.length >= 2 && jsStr.startsWith("\"") && jsStr.endsWith("\"")) {
+            val inner = jsStr.substring(1, jsStr.length - 1)
+            return inner
+                .replace("\\n", "\n")
+                .replace("\\r", "")
+                .replace("\\t", "\t")
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\")
+        }
+        return jsStr
     }
 
     private fun splitChunks(text: String, maxChars: Int): List<String> {
@@ -130,8 +183,8 @@ class MainActivity : AppCompatActivity() {
         return list
     }
 
-    private fun logDisplay(windowName: String, message: String) {
+    private fun logDisplay(source: String, message: String) {
         val stamp = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        tvDisplay.append("[$stamp] [$windowName] $message\n")
+        tvDisplay.append("[$stamp] [$source] $message\n")
     }
 }
