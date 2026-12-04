@@ -110,11 +110,12 @@ class MainActivity : AppCompatActivity() {
                 logDisplay("APP", "මුලින්ම PDF එකක් තෝරන්න හෝ text paste කරන්න.")
                 return@setOnClickListener
             }
-            chunks = splitChunks(raw, 700)
+            val cleaned = cleanPdfText(raw)
+            chunks = splitChunks(cleaned, 700)
             currentIndex = 0
             lastSavedHash = 0
             autoGrabEnabled = true
-            logDisplay("APP", "මුළු කොටස් (Chunks): ${chunks.size} ක් සකසන ලදී. Auto translation ආරම්භ වේ.")
+            logDisplay("APP", "මුළු කොටස් (Chunks): ${chunks.size} ක් සකසන ලදී. Chunk 1 සිට ආරම්භ වේ.")
             loadChunkInWebView()
             startPolling()
         }
@@ -159,14 +160,10 @@ class MainActivity : AppCompatActivity() {
                     PDDocument.load(inputStream).use { document ->
                         pageCount = document.numberOfPages
                         val stripper = PDFTextStripper()
-                        stripper.sortByPosition = true
+                        stripper.sortByPosition = false
                         stripper.startPage = 1
                         stripper.endPage = pageCount
-                        extractedText = stripper.getText(document)
-                            .replace("\r\n", "\n")
-                            .replace(Regex("[ \\t]+"), " ")
-                            .replace(Regex("\n{3,}"), "\n\n")
-                            .trim()
+                        extractedText = cleanPdfText(stripper.getText(document))
                     }
                 }
             } catch (e: Exception) {
@@ -177,7 +174,7 @@ class MainActivity : AppCompatActivity() {
                 if (extractedText.isBlank()) {
                     tvPdfInfo.text = "PDF: $fileName (Pages: $pageCount) - No extractable text"
                     tvStatus.text = "Status: Text හමු නොවීය (Scanned/Image PDF විය හැක)"
-                    logDisplay("PDF", "PDFBox මඟින් text extract කළ නොහැකි විය. මෙය scanned image PDF එකක් විය හැක.")
+                    logDisplay("PDF", "PDFBox මඟින් text extract කළ නොහැකි විය.")
                 } else {
                     etBookInput.setText(extractedText)
                     val previewChunks = splitChunks(extractedText, 700)
@@ -187,6 +184,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }.start()
+    }
+
+    private fun cleanPdfText(input: String): String {
+        return input
+            .replace("\r\n", "\n")
+            .replace(Regex("-\\s*\n\\s*"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 
     private fun getFileName(uri: Uri): String? {
@@ -320,7 +325,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (!isManualTrigger) {
-                if (extracted == candidateText && extracted.length >= 40) {
+                if (extracted == candidateText && extracted.length >= 25) {
                     stableCount += 1
                 } else {
                     candidateText = extracted
