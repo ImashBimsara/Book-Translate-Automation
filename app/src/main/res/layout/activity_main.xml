@@ -13,17 +13,32 @@
             android:id="@+id/tvStatus"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Status: Ready"
+            android:text="Status: Ready - Select a Book PDF"
             android:textSize="15sp"
             android:textStyle="bold"
-            android:paddingBottom="6dp" />
+            android:paddingBottom="4dp" />
+
+        <TextView
+            android:id="@+id/tvPdfInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="PDF: None selected"
+            android:textSize="13sp"
+            android:paddingBottom="8dp" />
+
+        <Button
+            android:id="@+id/btnPickPdf"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Select Book PDF" />
 
         <EditText
             android:id="@+id/etBookInput"
             android:layout_width="match_parent"
             android:layout_height="110dp"
+            android:layout_marginTop="8dp"
             android:gravity="top|start"
-            android:hint="පොතේ translate කළ යුතු text මෙතැන paste කරන්න..."
+            android:hint="PDF තේරූ විට text මෙහි පෙන්වයි (අවශ්‍ය නම් edit/paste කරන්නත් පුළුවන්)..."
             android:inputType="textMultiLine"
             android:background="#FFFFFF"
             android:textColor="#000000"
