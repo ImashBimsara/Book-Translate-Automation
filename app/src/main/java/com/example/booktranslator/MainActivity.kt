@@ -28,7 +28,6 @@ class MainActivity : AppCompatActivity() {
 
     private var chunks: List<String> = emptyList()
     private var currentIndex: Int = 0
-    private var autoExtractEnabled: Boolean = true
     private var lastSavedHash: Int = 0
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -54,9 +53,6 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 logDisplay("WEBVIEW", "Page loaded: ${url ?: ""}")
-                if (autoExtractEnabled && currentIndex > 0) {
-                    extractAndSaveFromWebView(isManualTrigger = false)
-                }
             }
         }
 
@@ -71,7 +67,6 @@ class MainActivity : AppCompatActivity() {
             chunks = splitChunks(raw, 700)
             currentIndex = 0
             lastSavedHash = 0
-            autoExtractEnabled = true
             logDisplay("APP", "Chunks ${chunks.size} ක් සකසන ලදී.")
             loadChunkInWebView()
         }
@@ -99,6 +94,7 @@ class MainActivity : AppCompatActivity() {
 
         val chunk = chunks[currentIndex]
         currentIndex += 1
+        lastSavedHash = 0
         tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> WebView"
 
         val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
@@ -108,25 +104,67 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(targetUrl)
     }
 
-    private fun loadChunkInWebView() {
-        if (currentIndex >= chunks.size) {
-            tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
-            logDisplay("APP", "All chunks completed.")
+    private fun extractAndSaveFromWebView(isManualTrigger: Boolean) {
+        if (currentIndex == 0) {
+            if (isManualTrigger) logDisplay("APP", "මුලින්ම Start ඔබන්න.")
             return
         }
-    
-        val chunk = chunks[currentIndex]
-        currentIndex += 1
-        lastSavedHash = 0 // අලුත් chunk එකකට hash reset කිරීම
-        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> WebView"
-    
-        val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
-        val targetUrl = "https://www.google.com/search?q=$encodedQuery"
-    
-        logDisplay("WEBVIEW", "Loading Chunk $currentIndex / ${chunks.size}")
-        webView.loadUrl(targetUrl)
+
+        val js = """
+            (function() {
+                var bodyText = document.body ? document.body.innerText : "";
+                var lines = bodyText.split("\n");
+                var sinhalaLines = [];
+                var sinhalaRegex = /[\u0D80-\u0DFF]/;
+
+                for (var i = 0; i < lines.length; i++) {
+                    var line = lines[i].trim();
+                    if (!line) continue;
+                    if (line.indexOf("AI can make mistakes") !== -1) continue;
+                    if (line.indexOf("Show more") === 0) continue;
+                    if (sinhalaRegex.test(line)) {
+                        sinhalaLines.push(line);
+                    }
+                }
+                return sinhalaLines.join("\n");
+            })();
+        """.trimIndent()
+
+        webView.evaluateJavascript(js) { rawResult ->
+            val extracted = unescapeJsString(rawResult ?: "").trim()
+
+            if (extracted.isEmpty()) {
+                if (isManualTrigger) {
+                    logDisplay("WEBVIEW", "තවම Sinhala text එක load වී නැහැ. තත්පර කිහිපයක් ඉඳ 'Grab and Save' ඔබන්න.")
+                }
+                return@evaluateJavascript
+            }
+
+            val lower = extracted.lowercase(Locale.ROOT)
+            if (lower.contains("unusual traffic") || lower.contains("captcha") || lower.contains("verify you are human")) {
+                tvStatus.text = "Status: CAPTCHA detected! WebView එකේ solve කර 'Grab and Save' ඔබන්න"
+                if (isManualTrigger) {
+                    logDisplay("WEBVIEW", "CAPTCHA පෙනේ. එය solve කර 'Grab and Save' ඔබන්න.")
+                }
+                return@evaluateJavascript
+            }
+
+            val contentHash = extracted.hashCode()
+            if (!isManualTrigger && contentHash == lastSavedHash) {
+                return@evaluateJavascript
+            }
+
+            lastSavedHash = contentHash
+            copyToClipboard("Translated Chunk $currentIndex", extracted)
+
+            val outFile = File(getExternalFilesDir(null), "translated_book.txt")
+            outFile.appendText("=== CHUNK $currentIndex ===\n$extracted\n\n")
+
+            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved"
+            logDisplay("APP", "Saved clean Sinhala Chunk $currentIndex (${extracted.length} chars)")
+        }
     }
-    
+
     private fun copyToClipboard(label: String, text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
