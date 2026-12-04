@@ -120,6 +120,8 @@ class MainActivity : AppCompatActivity() {
                 for (var i = 0; i < lines.length; i++) {
                     var line = lines[i].trim();
                     if (!line) continue;
+                    if (line === "Google පරිවර්තනය") continue;
+                    if (line.indexOf("පෙළ පරිවර්තනය") !== -1 && line.indexOf("රූප පරිවර්තනය") !== -1) continue;
                     if (line.indexOf("AI can make mistakes") !== -1) continue;
                     if (line.indexOf("Show more") === 0) continue;
                     if (sinhalaRegex.test(line)) {
@@ -154,6 +156,13 @@ class MainActivity : AppCompatActivity() {
                 return@evaluateJavascript
             }
 
+            if (contentHash == lastSavedHash) {
+                if (isManualTrigger) {
+                    logDisplay("APP", "මෙම Chunk $currentIndex පරිවර්තනය දැනටමත් save කර ඇත.")
+                }
+                return@evaluateJavascript
+            }
+
             lastSavedHash = contentHash
             copyToClipboard("Translated Chunk $currentIndex", extracted)
 
@@ -185,11 +194,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun splitChunks(text: String, maxChars: Int): List<String> {
         val list = mutableListOf<String>()
+        val normalized = text.replace("\r\n", "\n").trim()
         var idx = 0
-        while (idx < text.length) {
-            val end = minOf(idx + maxChars, text.length)
-            val part = text.substring(idx, end).trim()
-            if (part.isNotEmpty()) list.add(part)
+
+        while (idx < normalized.length) {
+            var end = minOf(idx + maxChars, normalized.length)
+            if (end < normalized.length) {
+                val window = normalized.substring(idx, end)
+                val breakPos = maxOf(
+                    window.lastIndexOf('\n'),
+                    window.lastIndexOf(". "),
+                    window.lastIndexOf("? "),
+                    window.lastIndexOf("! "),
+                    window.lastIndexOf(' ')
+                )
+                if (breakPos > maxChars / 2) {
+                    end = idx + breakPos + 1
+                }
+            }
+            val part = normalized.substring(idx, end).trim()
+            if (part.isNotEmpty()) {
+                list.add(part)
+            }
             idx = end
         }
         return list
