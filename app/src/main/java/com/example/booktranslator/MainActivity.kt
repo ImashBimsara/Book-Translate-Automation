@@ -109,41 +109,77 @@ class MainActivity : AppCompatActivity() {
             if (isManualTrigger) logDisplay("APP", "මුලින්ම Start ඔබන්න.")
             return
         }
-
+    
         val js = """
             (function() {
-                var bodyText = document.body ? document.body.innerText : "";
-                var lines = bodyText.split("\n");
-                var sinhalaLines = [];
                 var sinhalaRegex = /[\u0D80-\u0DFF]/;
-
-                for (var i = 0; i < lines.length; i++) {
-                    var line = lines[i].trim();
-                    if (!line) continue;
-                    if (line === "Google පරිවර්තනය") continue;
-                    if (line.indexOf("පෙළ පරිවර්තනය") !== -1 && line.indexOf("රූප පරිවර්තනය") !== -1) continue;
-                    if (line.indexOf("AI can make mistakes") !== -1) continue;
-                    if (line.indexOf("Show more") === 0) continue;
-                    if (line.indexOf("(Note:") === 0) continue;
-                    if (line.indexOf("Incomplete ending:") === 0) continue;
-                    if (sinhalaRegex.test(line)) {
-                        sinhalaLines.push(line);
+    
+                function isNoiseLine(line) {
+                    if (!line) return true;
+                    if (line === "Google පරිවර්තනය") return true;
+                    if (line.indexOf("පෙළ පරිවර්තනය") !== -1 && line.indexOf("රූප පරිවර්තනය") !== -1) return true;
+                    if (line.indexOf("AI can make mistakes") !== -1) return true;
+                    if (line.indexOf("Show more") === 0) return true;
+                    if (line.indexOf("Dive deeper") === 0) return true;
+                    if (line.indexOf("(Note:") === 0 || line.indexOf("(සටහන:") === 0) return true;
+                    if (line.indexOf("Note:") === 0 || line.indexOf("සටහන:") === 0) return true;
+                    if (line.indexOf("Incomplete ending:") === 0) return true;
+                    if (
+                        line.indexOf("පරිවර්තනය කර ගැනීමට") !== -1 ||
+                        line.indexOf("භාෂා ශෛලියක්") !== -1 ||
+                        line.indexOf("කරුණාකර එය මෙහි ඇතුළත්") !== -1 ||
+                        line.indexOf("more formal literary style") !== -1 ||
+                        line.indexOf("intended context") !== -1
+                    ) return true;
+                    return false;
+                }
+    
+                // 1. AI Overview heading/container සෙවීම
+                var aiContainer = null;
+                var allEls = document.querySelectorAll("div, section");
+                for (var i = 0; i < allEls.length; i++) {
+                    var el = allEls[i];
+                    var txt = el.innerText || "";
+                    if (
+                        txt.indexOf("AI Overview") !== -1 &&
+                        sinhalaRegex.test(txt) &&
+                        txt.length > 80 &&
+                        txt.length < 8000
+                    ) {
+                        // වඩාත් නිශ්චිත (innermost) container එක තෝරා ගැනීම
+                        if (!aiContainer || txt.length < (aiContainer.innerText || "").length) {
+                            aiContainer = el;
+                        }
                     }
                 }
-                return sinhalaLines.join("\n");
+    
+                var sourceText = aiContainer ? (aiContainer.innerText || "") : (document.body ? document.body.innerText : "");
+                var rawLines = sourceText.split("\n");
+                var cleanLines = [];
+    
+                for (var j = 0; j < rawLines.length; j++) {
+                    var line = rawLines[j].trim();
+                    if (!line || line === "AI Overview") continue;
+                    if (isNoiseLine(line)) continue;
+                    if (sinhalaRegex.test(line)) {
+                        cleanLines.push(line);
+                    }
+                }
+    
+                return cleanLines.join("\n");
             })();
         """.trimIndent()
-
+    
         webView.evaluateJavascript(js) { rawResult ->
             val extracted = unescapeJsString(rawResult ?: "").trim()
-
+    
             if (extracted.isEmpty()) {
                 if (isManualTrigger) {
-                    logDisplay("WEBVIEW", "තවම Sinhala text එක load වී නැහැ. තත්පර කිහිපයක් ඉඳ 'Grab and Save' ඔබන්න.")
+                    logDisplay("WEBVIEW", "තවම Sinhala translation එක load වී නැහැ. තත්පර කිහිපයක් ඉඳ 'Grab and Save' ඔබන්න.")
                 }
                 return@evaluateJavascript
             }
-
+    
             val lower = extracted.lowercase(Locale.ROOT)
             if (lower.contains("unusual traffic") || lower.contains("captcha") || lower.contains("verify you are human")) {
                 tvStatus.text = "Status: CAPTCHA detected! WebView එකේ solve කර 'Grab and Save' ඔබන්න"
@@ -152,25 +188,21 @@ class MainActivity : AppCompatActivity() {
                 }
                 return@evaluateJavascript
             }
-
+    
             val contentHash = extracted.hashCode()
-            if (!isManualTrigger && contentHash == lastSavedHash) {
-                return@evaluateJavascript
-            }
-
             if (contentHash == lastSavedHash) {
                 if (isManualTrigger) {
                     logDisplay("APP", "මෙම Chunk $currentIndex පරිවර්තනය දැනටමත් save කර ඇත.")
                 }
                 return@evaluateJavascript
             }
-
+    
             lastSavedHash = contentHash
             copyToClipboard("Translated Chunk $currentIndex", extracted)
-
+    
             val outFile = File(getExternalFilesDir(null), "translated_book.txt")
             outFile.appendText("=== CHUNK $currentIndex ===\n$extracted\n\n")
-
+    
             tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved"
             logDisplay("APP", "Saved clean Sinhala Chunk $currentIndex (${extracted.length} chars)")
         }
