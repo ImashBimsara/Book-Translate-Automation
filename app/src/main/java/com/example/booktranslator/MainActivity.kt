@@ -124,6 +124,8 @@ class MainActivity : AppCompatActivity() {
                     if (line.indexOf("පෙළ පරිවර්තනය") !== -1 && line.indexOf("රූප පරිවර්තනය") !== -1) continue;
                     if (line.indexOf("AI can make mistakes") !== -1) continue;
                     if (line.indexOf("Show more") === 0) continue;
+                    if (line.indexOf("(Note:") === 0) continue;
+                    if (line.indexOf("Incomplete ending:") === 0) continue;
                     if (sinhalaRegex.test(line)) {
                         sinhalaLines.push(line);
                     }
