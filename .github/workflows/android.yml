@@ -29,8 +29,12 @@ jobs:
         run: |
           yes | sdkmanager --licenses || true
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Generate Gradle Wrapper if missing
+        run: |
+          if [ ! -f ./gradlew ]; then
+            gradle wrapper --gradle-version 8.7
+          fi
+          chmod +x gradlew
 
       - name: Assemble Debug APK
         run: ./gradlew assembleDebug
