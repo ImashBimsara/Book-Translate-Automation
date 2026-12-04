@@ -227,32 +227,121 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun splitChunks(text: String, maxChars: Int): List<String> {
-        val list = mutableListOf<String>()
-        val normalized = text.replace("\r\n", "\n").trim()
-        var idx = 0
-
-        while (idx < normalized.length) {
-            var end = minOf(idx + maxChars, normalized.length)
-            if (end < normalized.length) {
-                val window = normalized.substring(idx, end)
-                val breakPos = maxOf(
-                    window.lastIndexOf('\n'),
-                    window.lastIndexOf(". "),
-                    window.lastIndexOf("? "),
-                    window.lastIndexOf("! "),
-                    window.lastIndexOf(' ')
-                )
-                if (breakPos > maxChars / 2) {
-                    end = idx + breakPos + 1
+        val result = mutableListOf<String>()
+        val normalized = text
+            .replace("\r\n", "\n")
+            .replace(Regex("[ \\t]+"), " ")
+            .trim()
+    
+        if (normalized.isEmpty()) return result
+    
+        // Paragraphs (\n) මුලින් වෙන් කරගෙන, ඒවා sentences වලට කැඩීම
+        val paragraphs = normalized.split("\n")
+        val sentences = mutableListOf<String>()
+    
+        val abbreviations = setOf(
+            "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.",
+            "st.", "vs.", "etc.", "e.g.", "i.e.", "fig.", "vol.", "no."
+        )
+    
+        for (rawPara in paragraphs) {
+            val para = rawPara.trim()
+            if (para.isEmpty()) continue
+    
+            val sb = StringBuilder()
+            var i = 0
+            while (i < para.length) {
+                val ch = para[i]
+                sb.append(ch)
+    
+                val isSentenceEndChar = (ch == '.' || ch == '!' || ch == '?')
+                val nextIsSpaceOrQuote = (i + 1 >= para.length) ||
+                    (para[i + 1] == ' ' || para[i + 1] == '"' || para[i + 1] == '”' || para[i + 1] == '\'')
+    
+                if (isSentenceEndChar && nextIsSpaceOrQuote) {
+                    // Closing quote (`"`, `”`, `'`) තියෙනවා නම් එයත් sentence එකට ඇතුළත් කිරීම
+                    var j = i + 1
+                    while (j < para.length && (para[j] == '"' || para[j] == '”' || para[j] == '\'' || para[j] == ')')) {
+                        sb.append(para[j])
+                        j++
+                    }
+    
+                    val currentSentence = sb.toString().trim()
+                    val lastWord = currentSentence
+                        .substringAfterLast(' ')
+                        .substringAfterLast('\n')
+                        .lowercase(Locale.ROOT)
+    
+                    val isAbbreviation = abbreviations.contains(lastWord)
+                    val isSingleLetterInitial = Regex("^[a-z]\\.$", RegexOption.IGNORE_CASE).matches(lastWord)
+                    val isNumberList = Regex("^\\d+\\.$").matches(lastWord)
+    
+                    if (!isAbbreviation && !isSingleLetterInitial && !isNumberList) {
+                        sentences.add(currentSentence)
+                        sb.clear()
+                    }
+    
+                    i = j
+                    while (i < para.length && para[i] == ' ') {
+                        i++
+                    }
+                    continue
                 }
+    
+                i++
             }
-            val part = normalized.substring(idx, end).trim()
-            if (part.isNotEmpty()) {
-                list.add(part)
+    
+            val leftover = sb.toString().trim()
+            if (leftover.isNotEmpty()) {
+                sentences.add(leftover)
             }
-            idx = end
         }
-        return list
+    
+        // Sentences එකතු කර maxChars (700) සීමාවට chunks සෑදීම
+        val currentChunk = StringBuilder()
+        for (sentence in sentences) {
+            if (sentence.length > maxChars) {
+                if (currentChunk.isNotEmpty()) {
+                    result.add(currentChunk.toString().trim())
+                    currentChunk.clear()
+                }
+                // ඉතා දිග තනි sentence එකක් පමණක් word/comma boundary වලින් කැඩීම
+                var start = 0
+                while (start < sentence.length) {
+                    var end = minOf(start + maxChars, sentence.length)
+                    if (end < sentence.length) {
+                        val window = sentence.substring(start, end)
+                        val breakAt = maxOf(window.lastIndexOf(", "), window.lastIndexOf(' '))
+                        if (breakAt > maxChars / 2) {
+                            end = start + breakAt + 1
+                        }
+                    }
+                    val piece = sentence.substring(start, end).trim()
+                    if (piece.isNotEmpty()) {
+                        result.add(piece)
+                    }
+                    start = end
+                }
+                continue
+            }
+    
+            val separator = if (currentChunk.isEmpty()) "" else " "
+            if (currentChunk.length + separator.length + sentence.length <= maxChars) {
+                currentChunk.append(separator).append(sentence)
+            } else {
+                if (currentChunk.isNotEmpty()) {
+                    result.add(currentChunk.toString().trim())
+                    currentChunk.clear()
+                }
+                currentChunk.append(sentence)
+            }
+        }
+    
+        if (currentChunk.isNotEmpty()) {
+            result.add(currentChunk.toString().trim())
+        }
+    
+        return result
     }
 
     private fun logDisplay(source: String, message: String) {
