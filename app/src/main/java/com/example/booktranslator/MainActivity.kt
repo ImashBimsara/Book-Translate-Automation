@@ -108,51 +108,25 @@ class MainActivity : AppCompatActivity() {
         webView.loadUrl(targetUrl)
     }
 
-    private fun extractAndSaveFromWebView(isManualTrigger: Boolean) {
-        if (currentIndex == 0) {
-            if (isManualTrigger) logDisplay("APP", "මුලින්ම Start ඔබන්න.")
+    private fun loadChunkInWebView() {
+        if (currentIndex >= chunks.size) {
+            tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
+            logDisplay("APP", "All chunks completed.")
             return
         }
-
-        val js = """
-            (function() {
-                var bodyText = document.body ? document.body.innerText : "";
-                return bodyText;
-            })();
-        """.trimIndent()
-
-        webView.evaluateJavascript(js) { rawResult ->
-            val extracted = unescapeJsString(rawResult ?: "").trim()
-            if (extracted.isEmpty()) {
-                if (isManualTrigger) logDisplay("WEBVIEW", "Page එකෙන් text එකක් හමු නොවීය.")
-                return@evaluateJavascript
-            }
-
-            val lower = extracted.lowercase(Locale.ROOT)
-            if (lower.contains("unusual traffic") || lower.contains("captcha") || lower.contains("verify you are human")) {
-                tvStatus.text = "Status: CAPTCHA detected! WebView එකේ solve කර 'Grab and Save' ඔබන්න"
-                if (isManualTrigger) {
-                    logDisplay("WEBVIEW", "CAPTCHA පෙනේ. එය solve කර නැවත 'Grab and Save' ඔබන්න.")
-                }
-                return@evaluateJavascript
-            }
-
-            val contentHash = extracted.hashCode()
-            if (!isManualTrigger && contentHash == lastSavedHash) {
-                return@evaluateJavascript
-            }
-
-            lastSavedHash = contentHash
-            copyToClipboard("Translated Chunk $currentIndex", extracted)
-
-            val outFile = File(getExternalFilesDir(null), "translated_book.txt")
-            outFile.appendText("=== CHUNK $currentIndex ===\n$extracted\n\n")
-
-            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved & Copied"
-            logDisplay("APP", "Auto-copied & saved Chunk $currentIndex (${extracted.length} chars) -> ${outFile.name}")
-        }
+    
+        val chunk = chunks[currentIndex]
+        currentIndex += 1
+        lastSavedHash = 0 // අලුත් chunk එකකට hash reset කිරීම
+        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> WebView"
+    
+        val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
+        val targetUrl = "https://www.google.com/search?q=$encodedQuery"
+    
+        logDisplay("WEBVIEW", "Loading Chunk $currentIndex / ${chunks.size}")
+        webView.loadUrl(targetUrl)
     }
-
+    
     private fun copyToClipboard(label: String, text: String) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
