@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.method.ScrollingMovementMethod
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -26,9 +28,26 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etBookInput: EditText
     private lateinit var webView: WebView
 
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var chunks: List<String> = emptyList()
     private var currentIndex: Int = 0
     private var lastSavedHash: Int = 0
+
+    // Auto extraction state
+    private var autoGrabEnabled: Boolean = true
+    private var autoNextEnabled: Boolean = false // true කළොත් save වූ වහාම ඊළඟ chunk එකට යයි
+    private var candidateText: String = ""
+    private var stableCount: Int = 0
+    private var isCurrentChunkSaved: Boolean = false
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            if (autoGrabEnabled && currentIndex > 0 && !isCurrentChunkSaved) {
+                extractAndSaveFromWebView(isManualTrigger = false)
+            }
+            mainHandler.postDelayed(this, 2000L)
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,10 +72,12 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 logDisplay("WEBVIEW", "Page loaded: ${url ?: ""}")
+                candidateText = ""
+                stableCount = 0
             }
         }
 
-        logDisplay("APP", "WebView Book Translator ready")
+        logDisplay("APP", "WebView Book Translator ready (Auto Grab ON)")
 
         btnStart.setOnClickListener {
             val raw = etBookInput.text.toString().trim()
@@ -67,26 +88,47 @@ class MainActivity : AppCompatActivity() {
             chunks = splitChunks(raw, 700)
             currentIndex = 0
             lastSavedHash = 0
-            logDisplay("APP", "Chunks ${chunks.size} ක් සකසන ලදී.")
+            autoGrabEnabled = true
+            logDisplay("APP", "Chunks ${chunks.size} ක් සකසන ලදී. Auto mode active.")
             loadChunkInWebView()
+            startPolling()
         }
 
         btnGrabNow.setOnClickListener {
+            autoGrabEnabled = true
             extractAndSaveFromWebView(isManualTrigger = true)
         }
 
         btnNext.setOnClickListener {
             if (currentIndex < chunks.size) {
+                autoGrabEnabled = true
                 loadChunkInWebView()
+                startPolling()
             } else {
+                stopPolling()
                 tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
                 logDisplay("APP", "All chunks completed.")
             }
         }
     }
 
+    private fun startPolling() {
+        mainHandler.removeCallbacks(pollRunnable)
+        mainHandler.postDelayed(pollRunnable, 2000L)
+    }
+
+    private fun stopPolling() {
+        mainHandler.removeCallbacks(pollRunnable)
+    }
+
+    override fun onDestroy() {
+        stopPolling()
+        super.onDestroy()
+    }
+
     private fun loadChunkInWebView() {
         if (currentIndex >= chunks.size) {
+            stopPolling()
             tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
             logDisplay("APP", "All chunks completed.")
             return
@@ -95,7 +137,11 @@ class MainActivity : AppCompatActivity() {
         val chunk = chunks[currentIndex]
         currentIndex += 1
         lastSavedHash = 0
-        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> WebView"
+        candidateText = ""
+        stableCount = 0
+        isCurrentChunkSaved = false
+
+        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> Auto waiting..."
 
         val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
         val targetUrl = "https://www.google.com/search?q=$encodedQuery"
@@ -109,11 +155,11 @@ class MainActivity : AppCompatActivity() {
             if (isManualTrigger) logDisplay("APP", "මුලින්ම Start ඔබන්න.")
             return
         }
-    
+
         val js = """
             (function() {
                 var sinhalaRegex = /[\u0D80-\u0DFF]/;
-    
+
                 function isNoiseLine(line) {
                     if (!line) return true;
                     if (line === "Google පරිවර්තනය") return true;
@@ -133,8 +179,7 @@ class MainActivity : AppCompatActivity() {
                     ) return true;
                     return false;
                 }
-    
-                // 1. AI Overview heading/container සෙවීම
+
                 var aiContainer = null;
                 var allEls = document.querySelectorAll("div, section");
                 for (var i = 0; i < allEls.length; i++) {
@@ -146,17 +191,16 @@ class MainActivity : AppCompatActivity() {
                         txt.length > 80 &&
                         txt.length < 8000
                     ) {
-                        // වඩාත් නිශ්චිත (innermost) container එක තෝරා ගැනීම
                         if (!aiContainer || txt.length < (aiContainer.innerText || "").length) {
                             aiContainer = el;
                         }
                     }
                 }
-    
+
                 var sourceText = aiContainer ? (aiContainer.innerText || "") : (document.body ? document.body.innerText : "");
                 var rawLines = sourceText.split("\n");
                 var cleanLines = [];
-    
+
                 for (var j = 0; j < rawLines.length; j++) {
                     var line = rawLines[j].trim();
                     if (!line || line === "AI Overview") continue;
@@ -165,46 +209,65 @@ class MainActivity : AppCompatActivity() {
                         cleanLines.push(line);
                     }
                 }
-    
+
                 return cleanLines.join("\n");
             })();
         """.trimIndent()
-    
+
         webView.evaluateJavascript(js) { rawResult ->
             val extracted = unescapeJsString(rawResult ?: "").trim()
-    
+
             if (extracted.isEmpty()) {
                 if (isManualTrigger) {
-                    logDisplay("WEBVIEW", "තවම Sinhala translation එක load වී නැහැ. තත්පර කිහිපයක් ඉඳ 'Grab and Save' ඔබන්න.")
+                    logDisplay("WEBVIEW", "තවම Sinhala translation එක load වී නැහැ.")
                 }
                 return@evaluateJavascript
             }
-    
+
             val lower = extracted.lowercase(Locale.ROOT)
             if (lower.contains("unusual traffic") || lower.contains("captcha") || lower.contains("verify you are human")) {
-                tvStatus.text = "Status: CAPTCHA detected! WebView එකේ solve කර 'Grab and Save' ඔබන්න"
-                if (isManualTrigger) {
-                    logDisplay("WEBVIEW", "CAPTCHA පෙනේ. එය solve කර 'Grab and Save' ඔබන්න.")
-                }
+                autoGrabEnabled = false
+                tvStatus.text = "Status: CAPTCHA! Solve කර 'Grab and Save' ඔබන්න"
+                logDisplay("WEBVIEW", "CAPTCHA detected. Auto-grab paused until solved.")
                 return@evaluateJavascript
             }
-    
+
+            if (!isManualTrigger) {
+                if (extracted == candidateText && extracted.length >= 40) {
+                    stableCount += 1
+                } else {
+                    candidateText = extracted
+                    stableCount = 1
+                }
+                // AI Overview stream වී ස්ථාවර වන තෙක් (2 x 2s = 4s) බලා සිටීම
+                if (stableCount < 2) {
+                    return@evaluateJavascript
+                }
+            }
+
             val contentHash = extracted.hashCode()
-            if (contentHash == lastSavedHash) {
+            if (contentHash == lastSavedHash || isCurrentChunkSaved) {
                 if (isManualTrigger) {
-                    logDisplay("APP", "මෙම Chunk $currentIndex පරිවර්තනය දැනටමත් save කර ඇත.")
+                    logDisplay("APP", "මෙම Chunk $currentIndex දැනටමත් save කර ඇත.")
                 }
                 return@evaluateJavascript
             }
-    
+
             lastSavedHash = contentHash
+            isCurrentChunkSaved = true
             copyToClipboard("Translated Chunk $currentIndex", extracted)
-    
+
             val outFile = File(getExternalFilesDir(null), "translated_book.txt")
             outFile.appendText("=== CHUNK $currentIndex ===\n$extracted\n\n")
-    
-            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved"
-            logDisplay("APP", "Saved clean Sinhala Chunk $currentIndex (${extracted.length} chars)")
+
+            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Auto-Saved"
+            logDisplay("APP", "Auto-saved Chunk $currentIndex (${extracted.length} chars)")
+
+            if (autoNextEnabled && currentIndex < chunks.size) {
+                mainHandler.postDelayed({
+                    loadChunkInWebView()
+                }, 1500L)
+            }
         }
     }
 
@@ -232,72 +295,69 @@ class MainActivity : AppCompatActivity() {
             .replace("\r\n", "\n")
             .replace(Regex("[ \\t]+"), " ")
             .trim()
-    
+
         if (normalized.isEmpty()) return result
-    
-        // Paragraphs (\n) මුලින් වෙන් කරගෙන, ඒවා sentences වලට කැඩීම
+
         val paragraphs = normalized.split("\n")
         val sentences = mutableListOf<String>()
-    
+
         val abbreviations = setOf(
             "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.",
             "st.", "vs.", "etc.", "e.g.", "i.e.", "fig.", "vol.", "no."
         )
-    
+
         for (rawPara in paragraphs) {
             val para = rawPara.trim()
             if (para.isEmpty()) continue
-    
+
             val sb = StringBuilder()
             var i = 0
             while (i < para.length) {
                 val ch = para[i]
                 sb.append(ch)
-    
+
                 val isSentenceEndChar = (ch == '.' || ch == '!' || ch == '?')
                 val nextIsSpaceOrQuote = (i + 1 >= para.length) ||
                     (para[i + 1] == ' ' || para[i + 1] == '"' || para[i + 1] == '”' || para[i + 1] == '\'')
-    
+
                 if (isSentenceEndChar && nextIsSpaceOrQuote) {
-                    // Closing quote (`"`, `”`, `'`) තියෙනවා නම් එයත් sentence එකට ඇතුළත් කිරීම
                     var j = i + 1
                     while (j < para.length && (para[j] == '"' || para[j] == '”' || para[j] == '\'' || para[j] == ')')) {
                         sb.append(para[j])
                         j++
                     }
-    
+
                     val currentSentence = sb.toString().trim()
                     val lastWord = currentSentence
                         .substringAfterLast(' ')
                         .substringAfterLast('\n')
                         .lowercase(Locale.ROOT)
-    
+
                     val isAbbreviation = abbreviations.contains(lastWord)
                     val isSingleLetterInitial = Regex("^[a-z]\\.$", RegexOption.IGNORE_CASE).matches(lastWord)
                     val isNumberList = Regex("^\\d+\\.$").matches(lastWord)
-    
+
                     if (!isAbbreviation && !isSingleLetterInitial && !isNumberList) {
                         sentences.add(currentSentence)
                         sb.clear()
                     }
-    
+
                     i = j
                     while (i < para.length && para[i] == ' ') {
                         i++
                     }
                     continue
                 }
-    
+
                 i++
             }
-    
+
             val leftover = sb.toString().trim()
             if (leftover.isNotEmpty()) {
                 sentences.add(leftover)
             }
         }
-    
-        // Sentences එකතු කර maxChars (700) සීමාවට chunks සෑදීම
+
         val currentChunk = StringBuilder()
         for (sentence in sentences) {
             if (sentence.length > maxChars) {
@@ -305,7 +365,6 @@ class MainActivity : AppCompatActivity() {
                     result.add(currentChunk.toString().trim())
                     currentChunk.clear()
                 }
-                // ඉතා දිග තනි sentence එකක් පමණක් word/comma boundary වලින් කැඩීම
                 var start = 0
                 while (start < sentence.length) {
                     var end = minOf(start + maxChars, sentence.length)
@@ -324,7 +383,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 continue
             }
-    
+
             val separator = if (currentChunk.isEmpty()) "" else " "
             if (currentChunk.length + separator.length + sentence.length <= maxChars) {
                 currentChunk.append(separator).append(sentence)
@@ -336,11 +395,11 @@ class MainActivity : AppCompatActivity() {
                 currentChunk.append(sentence)
             }
         }
-    
+
         if (currentChunk.isNotEmpty()) {
             result.add(currentChunk.toString().trim())
         }
-    
+
         return result
     }
 
