@@ -35,7 +35,7 @@ class MainActivity : AppCompatActivity() {
 
     // Auto extraction state
     private var autoGrabEnabled: Boolean = true
-    private var autoNextEnabled: Boolean = false // true කළොත් save වූ වහාම ඊළඟ chunk එකට යයි
+    private var autoNextEnabled: Boolean = true // true කළොත් save වූ වහාම ඊළඟ chunk එකට යයි
     private var candidateText: String = ""
     private var stableCount: Int = 0
     private var isCurrentChunkSaved: Boolean = false
@@ -266,7 +266,7 @@ class MainActivity : AppCompatActivity() {
             if (autoNextEnabled && currentIndex < chunks.size) {
                 mainHandler.postDelayed({
                     loadChunkInWebView()
-                }, 1500L)
+                }, 3500L)
             }
         }
     }
