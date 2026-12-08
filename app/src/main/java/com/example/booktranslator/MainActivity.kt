@@ -40,12 +40,14 @@ class MainActivity : AppCompatActivity() {
     private var currentIndex: Int = 0
     private var lastSavedHash: Int = 0
 
-    // Auto extraction state
+    // Auto extraction & PDF state
     private var autoGrabEnabled: Boolean = true
     private var autoNextEnabled: Boolean = true
     private var candidateText: String = ""
     private var stableCount: Int = 0
     private var isCurrentChunkSaved: Boolean = false
+    private var currentBookTitle: String = "Translated Book (Sinhala)"
+    private val translatedSections = mutableListOf<SinhalaPdfGenerator.SectionBlock>()
 
     private val pickPdfLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -87,6 +89,8 @@ class MainActivity : AppCompatActivity() {
 
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
+        webView.settings.userAgentString =
+            "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Mobile Safari/537.36"
         webView.webChromeClient = WebChromeClient()
 
         webView.webViewClient = object : WebViewClient() {
@@ -98,7 +102,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        logDisplay("APP", "PDFBox Book Translator ready")
+        logDisplay("APP", "PDFBox Book Translator ready (AI Mode + Auto PDF)")
 
         btnPickPdf.setOnClickListener {
             pickPdfLauncher.launch(arrayOf("application/pdf"))
@@ -114,8 +118,9 @@ class MainActivity : AppCompatActivity() {
             chunks = splitChunks(cleaned, 700)
             currentIndex = 0
             lastSavedHash = 0
+            translatedSections.clear()
             autoGrabEnabled = true
-            logDisplay("APP", "මුළු කොටස් (Chunks): ${chunks.size} ක් සකසන ලදී. Chunk 1 සිට ආරම්භ වේ.")
+            logDisplay("APP", "මුළු කොටස් (Chunks): ${chunks.size} ක් සකසන ලදී. AI Mode (Chunk 1) ආරම්භ වේ.")
             loadChunkInWebView()
             startPolling()
         }
@@ -132,7 +137,8 @@ class MainActivity : AppCompatActivity() {
                 startPolling()
             } else {
                 stopPolling()
-                tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
+                rebuildBookPdfAuto()
+                tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්! PDF Ready"
                 logDisplay("APP", "All chunks completed.")
             }
         }
@@ -148,6 +154,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val fileName = getFileName(uri) ?: "book.pdf"
+        currentBookTitle = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
         tvStatus.text = "Status: PDFBox extracting text..."
         logDisplay("PDF", "Opening $fileName with PDFBox ...")
 
@@ -221,7 +228,8 @@ class MainActivity : AppCompatActivity() {
     private fun loadChunkInWebView() {
         if (currentIndex >= chunks.size) {
             stopPolling()
-            tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්!"
+            rebuildBookPdfAuto()
+            tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්! PDF Ready"
             logDisplay("APP", "All chunks completed.")
             return
         }
@@ -233,12 +241,12 @@ class MainActivity : AppCompatActivity() {
         stableCount = 0
         isCurrentChunkSaved = false
 
-        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> Auto waiting..."
+        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> AI Mode waiting..."
 
         val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
-        val targetUrl = "https://www.google.com/search?q=$encodedQuery"
+        val targetUrl = "https://www.google.com/search?q=$encodedQuery&udm=50"
 
-        logDisplay("WEBVIEW", "Loading Chunk $currentIndex / ${chunks.size}")
+        logDisplay("WEBVIEW", "Loading AI Mode Chunk $currentIndex / ${chunks.size}")
         webView.loadUrl(targetUrl)
     }
 
@@ -257,6 +265,7 @@ class MainActivity : AppCompatActivity() {
                     if (line === "Google පරිවර්තනය") return true;
                     if (line.indexOf("පෙළ පරිවර්තනය") !== -1 && line.indexOf("රූප පරිවර්තනය") !== -1) return true;
                     if (line.indexOf("AI can make mistakes") !== -1) return true;
+                    if (line.indexOf("AI Mode") === 0) return true;
                     if (line.indexOf("Show more") === 0) return true;
                     if (line.indexOf("Dive deeper") === 0) return true;
                     if (line.indexOf("(Note:") === 0 || line.indexOf("(සටහන:") === 0) return true;
@@ -273,15 +282,15 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 var aiContainer = null;
-                var allEls = document.querySelectorAll("div, section");
+                var allEls = document.querySelectorAll("div, section, article");
                 for (var i = 0; i < allEls.length; i++) {
                     var el = allEls[i];
                     var txt = el.innerText || "";
                     if (
-                        txt.indexOf("AI Overview") !== -1 &&
                         sinhalaRegex.test(txt) &&
                         txt.length > 80 &&
-                        txt.length < 8000
+                        txt.length < 8000 &&
+                        (txt.indexOf("AI Overview") !== -1 || txt.indexOf("AI Mode") !== -1 || el.tagName === "ARTICLE")
                     ) {
                         if (!aiContainer || txt.length < (aiContainer.innerText || "").length) {
                             aiContainer = el;
@@ -348,11 +357,16 @@ class MainActivity : AppCompatActivity() {
             isCurrentChunkSaved = true
             copyToClipboard("Translated Chunk $currentIndex", extracted)
 
-            val outFile = File(getExternalFilesDir(null), "translated_book.txt")
-            outFile.appendText("=== CHUNK $currentIndex ===\n$extracted\n\n")
+            translatedSections.add(
+                SinhalaPdfGenerator.SectionBlock(
+                    title = "කොටස $currentIndex",
+                    description = extracted
+                )
+            )
+            rebuildBookPdfAuto()
 
-            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Auto-Saved"
-            logDisplay("APP", "Auto-saved Chunk $currentIndex (${extracted.length} chars)")
+            tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved -> PDF Updated"
+            logDisplay("APP", "Saved Chunk $currentIndex (${extracted.length} chars) into PDF")
 
             if (autoNextEnabled && currentIndex < chunks.size) {
                 mainHandler.postDelayed({
@@ -360,6 +374,27 @@ class MainActivity : AppCompatActivity() {
                 }, 3500L)
             }
         }
+    }
+
+    private fun rebuildBookPdfAuto() {
+        val pdfOutFile = File(getExternalFilesDir(null), "translated_book_sinhala.pdf")
+        val snapshot = translatedSections.toList()
+        Thread {
+            try {
+                SinhalaPdfGenerator.generateTranslatedPdf(
+                    outputFile = pdfOutFile,
+                    bookTitle = currentBookTitle,
+                    blocks = snapshot
+                )
+                runOnUiThread {
+                    logDisplay("PDF", "Auto-updated ${pdfOutFile.name} (${snapshot.size} sections)")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    logDisplay("PDF", "PDF generation error: ${e.message}")
+                }
+            }
+        }.start()
     }
 
     private fun copyToClipboard(label: String, text: String) {
