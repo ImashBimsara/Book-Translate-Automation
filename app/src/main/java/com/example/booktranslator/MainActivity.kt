@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var chunks: List<String> = emptyList()
-    private var currentIndex: Int = 0
+    private var currentIndex: Int = 0 // 1-based index of currently loaded chunk (0 = none)
     private var lastSavedHash: Int = 0
 
     // Auto extraction & PDF state
@@ -86,6 +86,7 @@ class MainActivity : AppCompatActivity() {
         val btnStart: Button = findViewById(R.id.btnStart)
         val btnGrabNow: Button = findViewById(R.id.btnGrabNow)
         val btnNext: Button = findViewById(R.id.btnNext)
+        val btnRetry: Button = findViewById(R.id.btnRetry)
 
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
@@ -102,7 +103,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        logDisplay("APP", "PDFBox Book Translator ready (AI Mode + Auto PDF)")
+        logDisplay("APP", "PDFBox Book Translator ready (Chunk size: 700, Retry enabled)")
 
         btnPickPdf.setOnClickListener {
             pickPdfLauncher.launch(arrayOf("application/pdf"))
@@ -120,8 +121,8 @@ class MainActivity : AppCompatActivity() {
             lastSavedHash = 0
             translatedSections.clear()
             autoGrabEnabled = true
-            logDisplay("APP", "මුළු කොටස් (Chunks): ${chunks.size} ක් සකසන ලදී. AI Mode (Chunk 1) ආරම්භ වේ.")
-            loadChunkInWebView()
+            logDisplay("APP", "මුළු කොටස් (Chunks): ${chunks.size} ක් සකසන ලදී (700 chars). Chunk 1 ආරම්භ වේ.")
+            loadChunkAtIndex(0)
             startPolling()
         }
 
@@ -133,7 +134,7 @@ class MainActivity : AppCompatActivity() {
         btnNext.setOnClickListener {
             if (currentIndex < chunks.size) {
                 autoGrabEnabled = true
-                loadChunkInWebView()
+                loadChunkAtIndex(currentIndex)
                 startPolling()
             } else {
                 stopPolling()
@@ -142,6 +143,53 @@ class MainActivity : AppCompatActivity() {
                 logDisplay("APP", "All chunks completed.")
             }
         }
+
+        btnRetry.setOnClickListener {
+            if (chunks.isEmpty()) {
+                logDisplay("APP", "Retry කිරීමට chunks සකසා නැත. මුලින්ම Start ඔබන්න.")
+                return@setOnClickListener
+            }
+            val targetZeroBased = if (currentIndex > 0) currentIndex - 1 else 0
+            autoGrabEnabled = true
+            isCurrentChunkSaved = false
+            lastSavedHash = 0
+            candidateText = ""
+            stableCount = 0
+            logDisplay("APP", "Retrying Chunk ${targetZeroBased + 1} / ${chunks.size}...")
+            loadChunkAtIndex(targetZeroBased)
+            startPolling()
+        }
+    }
+
+    private fun buildTranslationPrompt(chunk: String): String {
+        val singleLineChunk = chunk.replace(Regex("\\s+"), " ").trim()
+        return "Translate this English book passage accurately into natural Sinhala without adding notes or explanations: \"$singleLineChunk\""
+    }
+
+    private fun loadChunkAtIndex(zeroBasedIndex: Int) {
+        if (zeroBasedIndex < 0 || zeroBasedIndex >= chunks.size) {
+            stopPolling()
+            rebuildBookPdfAuto()
+            tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්! PDF Ready"
+            logDisplay("APP", "All chunks completed.")
+            return
+        }
+
+        val chunk = chunks[zeroBasedIndex]
+        currentIndex = zeroBasedIndex + 1
+        lastSavedHash = 0
+        candidateText = ""
+        stableCount = 0
+        isCurrentChunkSaved = false
+
+        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> Waiting..."
+
+        val prompt = buildTranslationPrompt(chunk)
+        val encodedQuery = Uri.encode(prompt)
+        val targetUrl = "https://www.google.com/search?q=$encodedQuery"
+
+        logDisplay("WEBVIEW", "Loading Chunk $currentIndex / ${chunks.size}")
+        webView.loadUrl(targetUrl)
     }
 
     private fun handlePdfSelected(uri: Uri) {
@@ -225,31 +273,6 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
-    private fun loadChunkInWebView() {
-        if (currentIndex >= chunks.size) {
-            stopPolling()
-            rebuildBookPdfAuto()
-            tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්! PDF Ready"
-            logDisplay("APP", "All chunks completed.")
-            return
-        }
-
-        val chunk = chunks[currentIndex]
-        currentIndex += 1
-        lastSavedHash = 0
-        candidateText = ""
-        stableCount = 0
-        isCurrentChunkSaved = false
-
-        tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} -> AI Mode waiting..."
-
-        val encodedQuery = Uri.encode("Translate to Sinhala: $chunk")
-        val targetUrl = "https://www.google.com/search?q=$encodedQuery&udm=50"
-
-        logDisplay("WEBVIEW", "Loading AI Mode Chunk $currentIndex / ${chunks.size}")
-        webView.loadUrl(targetUrl)
-    }
-
     private fun extractAndSaveFromWebView(isManualTrigger: Boolean) {
         if (currentIndex == 0) {
             if (isManualTrigger) logDisplay("APP", "මුලින්ම Start ඔබන්න.")
@@ -258,6 +281,21 @@ class MainActivity : AppCompatActivity() {
 
         val js = """
             (function() {
+                var bodyText = document.body ? (document.body.innerText || "") : "";
+                var lowerBody = bodyText.toLowerCase();
+                if (
+                    lowerBody.indexOf("did not match any documents") !== -1 ||
+                    lowerBody.indexOf("කිසිදු ලේඛනයකට නොගැළපේ") !== -1
+                ) {
+                    return "__NOT_FOUND__";
+                }
+                if (
+                    lowerBody.indexOf("unusual traffic") !== -1 ||
+                    lowerBody.indexOf("verify you are human") !== -1
+                ) {
+                    return "__CAPTCHA__";
+                }
+
                 var sinhalaRegex = /[\u0D80-\u0DFF]/;
 
                 function isNoiseLine(line) {
@@ -265,7 +303,6 @@ class MainActivity : AppCompatActivity() {
                     if (line === "Google පරිවර්තනය") return true;
                     if (line.indexOf("පෙළ පරිවර්තනය") !== -1 && line.indexOf("රූප පරිවර්තනය") !== -1) return true;
                     if (line.indexOf("AI can make mistakes") !== -1) return true;
-                    if (line.indexOf("AI Mode") === 0) return true;
                     if (line.indexOf("Show more") === 0) return true;
                     if (line.indexOf("Dive deeper") === 0) return true;
                     if (line.indexOf("(Note:") === 0 || line.indexOf("(සටහන:") === 0) return true;
@@ -282,15 +319,15 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 var aiContainer = null;
-                var allEls = document.querySelectorAll("div, section, article");
+                var allEls = document.querySelectorAll("div, section");
                 for (var i = 0; i < allEls.length; i++) {
                     var el = allEls[i];
                     var txt = el.innerText || "";
                     if (
+                        txt.indexOf("AI Overview") !== -1 &&
                         sinhalaRegex.test(txt) &&
                         txt.length > 80 &&
-                        txt.length < 8000 &&
-                        (txt.indexOf("AI Overview") !== -1 || txt.indexOf("AI Mode") !== -1 || el.tagName === "ARTICLE")
+                        txt.length < 8000
                     ) {
                         if (!aiContainer || txt.length < (aiContainer.innerText || "").length) {
                             aiContainer = el;
@@ -298,7 +335,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                var sourceText = aiContainer ? (aiContainer.innerText || "") : (document.body ? document.body.innerText : "");
+                var sourceText = aiContainer ? (aiContainer.innerText || "") : bodyText;
                 var rawLines = sourceText.split("\n");
                 var cleanLines = [];
 
@@ -318,18 +355,26 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(js) { rawResult ->
             val extracted = unescapeJsString(rawResult ?: "").trim()
 
+            if (extracted == "__NOT_FOUND__") {
+                autoGrabEnabled = false
+                stopPolling()
+                tvStatus.text = "Status: Not Found on Chunk $currentIndex! Press Retry"
+                logDisplay("WEBVIEW", "Not found on Chunk $currentIndex. Stopped auto-loop. Press Retry to retry.")
+                return@evaluateJavascript
+            }
+
+            if (extracted == "__CAPTCHA__") {
+                autoGrabEnabled = false
+                stopPolling()
+                tvStatus.text = "Status: CAPTCHA! Solve කර Retry / Grab and Save ඔබන්න"
+                logDisplay("WEBVIEW", "CAPTCHA detected. Auto-loop paused.")
+                return@evaluateJavascript
+            }
+
             if (extracted.isEmpty()) {
                 if (isManualTrigger) {
                     logDisplay("WEBVIEW", "තවම Sinhala translation එක load වී නැහැ.")
                 }
-                return@evaluateJavascript
-            }
-
-            val lower = extracted.lowercase(Locale.ROOT)
-            if (lower.contains("unusual traffic") || lower.contains("captcha") || lower.contains("verify you are human")) {
-                autoGrabEnabled = false
-                tvStatus.text = "Status: CAPTCHA! Solve කර 'Grab and Save' ඔබන්න"
-                logDisplay("WEBVIEW", "CAPTCHA detected. Auto-grab paused until solved.")
                 return@evaluateJavascript
             }
 
@@ -370,8 +415,15 @@ class MainActivity : AppCompatActivity() {
 
             if (autoNextEnabled && currentIndex < chunks.size) {
                 mainHandler.postDelayed({
-                    loadChunkInWebView()
+                    if (autoGrabEnabled) {
+                        loadChunkAtIndex(currentIndex)
+                    }
                 }, 3500L)
+            } else if (currentIndex >= chunks.size) {
+                stopPolling()
+                rebuildBookPdfAuto()
+                tvStatus.text = "Status: සියලුම chunks (${chunks.size}) අවසන්! PDF Ready"
+                logDisplay("APP", "All chunks completed.")
             }
         }
     }
