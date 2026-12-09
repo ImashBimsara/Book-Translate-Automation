@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -40,13 +41,14 @@ class MainActivity : AppCompatActivity() {
     private var currentIndex: Int = 0 // 1-based index of currently loaded chunk (0 = none)
     private var lastSavedHash: Int = 0
 
-    // Auto extraction & PDF state
+    // Auto extraction, image & PDF state
     private var autoGrabEnabled: Boolean = true
     private var autoNextEnabled: Boolean = true
     private var candidateText: String = ""
     private var stableCount: Int = 0
     private var isCurrentChunkSaved: Boolean = false
     private var currentBookTitle: String = "Translated Book (Sinhala)"
+    private var extractedBookImages: List<Bitmap> = emptyList()
     private val translatedSections = mutableListOf<SinhalaPdfGenerator.SectionBlock>()
 
     private val pickPdfLauncher = registerForActivityResult(
@@ -103,7 +105,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        logDisplay("APP", "PDFBox Book Translator ready (Chunk size: 700, Retry enabled)")
+        logDisplay("APP", "PDFBox Book Translator ready (Chunk size: 700, Images + Retry enabled)")
 
         btnPickPdf.setOnClickListener {
             pickPdfLauncher.launch(arrayOf("application/pdf"))
@@ -203,12 +205,14 @@ class MainActivity : AppCompatActivity() {
 
         val fileName = getFileName(uri) ?: "book.pdf"
         currentBookTitle = fileName.removeSuffix(".pdf").removeSuffix(".PDF")
-        tvStatus.text = "Status: PDFBox extracting text..."
+        extractedBookImages = emptyList()
+        tvStatus.text = "Status: PDFBox extracting text & images..."
         logDisplay("PDF", "Opening $fileName with PDFBox ...")
 
         Thread {
             var pageCount = 0
             var extractedText = ""
+            var pageImages: List<Bitmap> = emptyList()
 
             try {
                 contentResolver.openInputStream(uri)?.use { inputStream ->
@@ -219,6 +223,10 @@ class MainActivity : AppCompatActivity() {
                         stripper.startPage = 1
                         stripper.endPage = pageCount
                         extractedText = cleanPdfText(stripper.getText(document))
+
+                        pageImages = PdfImageExtractor
+                            .extractImagesWithPositions(document)
+                            .map { it.bitmap }
                     }
                 }
             } catch (e: Exception) {
@@ -226,19 +234,31 @@ class MainActivity : AppCompatActivity() {
             }
 
             runOnUiThread {
+                extractedBookImages = pageImages
                 if (extractedText.isBlank()) {
-                    tvPdfInfo.text = "PDF: $fileName (Pages: $pageCount) - No extractable text"
+                    tvPdfInfo.text = "PDF: $fileName (Pages: $pageCount, Images: ${pageImages.size}) - No text"
                     tvStatus.text = "Status: Text හමු නොවීය (Scanned/Image PDF විය හැක)"
-                    logDisplay("PDF", "PDFBox මඟින් text extract කළ නොහැකි විය.")
+                    logDisplay("PDF", "PDFBox මඟින් text extract කළ නොහැකි විය. Images found: ${pageImages.size}")
                 } else {
                     etBookInput.setText(extractedText)
                     val previewChunks = splitChunks(extractedText, 700)
-                    tvPdfInfo.text = "PDF: $fileName | Pages: $pageCount | Chunks: ${previewChunks.size}"
-                    tvStatus.text = "Status: PDF Ready (${previewChunks.size} chunks). Press Start"
-                    logDisplay("PDF", "Extracted ${extractedText.length} chars from $pageCount pages -> ${previewChunks.size} chunks.")
+                    tvPdfInfo.text = "PDF: $fileName | Pages: $pageCount | Chunks: ${previewChunks.size} | Images: ${pageImages.size}"
+                    tvStatus.text = "Status: PDF Ready (${previewChunks.size} chunks, ${pageImages.size} imgs). Press Start"
+                    logDisplay(
+                        "PDF",
+                        "Extracted ${extractedText.length} chars & ${pageImages.size} images from $pageCount pages -> ${previewChunks.size} chunks."
+                    )
                 }
             }
         }.start()
+    }
+
+    private fun getImagesForChunk(chunkNum: Int, totalChunks: Int): List<Bitmap> {
+        if (extractedBookImages.isEmpty() || totalChunks <= 0) return emptyList()
+        return extractedBookImages.filterIndexed { index, _ ->
+            val mappedChunk = ((index.toLong() * totalChunks) / extractedBookImages.size).toInt() + 1
+            mappedChunk == chunkNum
+        }
     }
 
     private fun cleanPdfText(input: String): String {
@@ -402,16 +422,18 @@ class MainActivity : AppCompatActivity() {
             isCurrentChunkSaved = true
             copyToClipboard("Translated Chunk $currentIndex", extracted)
 
+            val chunkImages = getImagesForChunk(currentIndex, chunks.size)
             translatedSections.add(
                 SinhalaPdfGenerator.SectionBlock(
                     title = "කොටස $currentIndex",
-                    description = extracted
+                    description = extracted,
+                    images = chunkImages
                 )
             )
             rebuildBookPdfAuto()
 
             tvStatus.text = "Status: Chunk $currentIndex / ${chunks.size} Saved -> PDF Updated"
-            logDisplay("APP", "Saved Chunk $currentIndex (${extracted.length} chars) into PDF")
+            logDisplay("APP", "Saved Chunk $currentIndex (${extracted.length} chars, ${chunkImages.size} imgs) into PDF")
 
             if (autoNextEnabled && currentIndex < chunks.size) {
                 mainHandler.postDelayed({
