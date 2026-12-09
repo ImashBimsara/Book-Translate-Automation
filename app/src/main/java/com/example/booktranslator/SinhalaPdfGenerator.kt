@@ -1,8 +1,10 @@
 package com.example.booktranslator
 
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.text.Layout
@@ -23,7 +25,8 @@ object SinhalaPdfGenerator {
 
     data class SectionBlock(
         val title: String?,
-        val description: String
+        val description: String,
+        val images: List<Bitmap> = emptyList()
     )
 
     fun generateTranslatedPdf(
@@ -59,7 +62,10 @@ object SinhalaPdfGenerator {
             strokeWidth = 1f
         }
 
+        val imagePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
         val usableWidth = (PAGE_WIDTH - (MARGIN_X * 2)).toInt()
+        val maxContentHeight = CONTENT_BOTTOM - MARGIN_TOP
         var pageNumber = 1
         var currentPage = startNewPage(document, pageNumber, bookTitle, footerPaint, dividerPaint)
         var canvas: Canvas = currentPage.canvas
@@ -139,6 +145,32 @@ object SinhalaPdfGenerator {
                         yPos += 8f
                     }
                 }
+            }
+
+            // Section එකට අදාළ රූප (images) තිබේ නම් draw කිරීම
+            for (bmp in block.images) {
+                if (bmp.width <= 0 || bmp.height <= 0) continue
+
+                val maxImgWidth = usableWidth.toFloat()
+                val maxImgHeight = minOf(250f, maxContentHeight - 20f)
+                val scale = minOf(
+                    maxImgWidth / bmp.width.toFloat(),
+                    maxImgHeight / bmp.height.toFloat(),
+                    1f
+                )
+                val drawW = (bmp.width * scale).coerceAtLeast(32f)
+                val drawH = (bmp.height * scale).coerceAtLeast(32f)
+
+                ensureSpace(drawH + 14f)
+
+                val destRect = RectF(
+                    MARGIN_X,
+                    yPos,
+                    MARGIN_X + drawW,
+                    yPos + drawH
+                )
+                canvas.drawBitmap(bmp, null, destRect, imagePaint)
+                yPos += drawH + 12f
             }
 
             yPos += 6f
